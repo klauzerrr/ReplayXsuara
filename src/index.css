@@ -1,0 +1,67 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    background-color: #0b0d12;
+    color: #f3f4f6;
+    font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+
+  /* Custom slim dark scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0b0d12;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #232838;
+    border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #37405a;
+  }
+}
+
+/* Gaming slider styling */
+input[type="range"].rx-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background: #232838;
+  outline: none;
+}
+input[type="range"].rx-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #a855f7, #3b82f6);
+  border: 2px solid #0b0d12;
+  box-shadow: 0 0 10px rgba(139, 92, 246, 0.55);
+  cursor: pointer;
+  transition: transform 0.12s ease;
+}
+input[type="range"].rx-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+input[type="range"].rx-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #a855f7, #3b82f6);
+  border: 2px solid #0b0d12;
+  cursor: pointer;
+}
