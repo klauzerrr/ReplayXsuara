@@ -7,6 +7,7 @@ import {
   MicOff,
   Settings,
   Square,
+  Tv,
   Volume2,
 } from "lucide-react";
 import { useReplayXStore } from "../stores/useReplayXStore";
@@ -16,6 +17,7 @@ const NAV_ITEMS: { id: PageId; label: string; icon: typeof LayoutDashboard }[] =
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { id: "soundboard", label: "Soundboard", icon: Volume2 },
   { id: "recordings", label: "Recordings", icon: Disc3 },
+  { id: "overlay", label: "OBS Overlay", icon: Tv },
   { id: "devices", label: "Audio Devices", icon: Headphones },
   { id: "settings", label: "Settings", icon: Settings },
 ];

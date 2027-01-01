@@ -63,14 +63,14 @@ impl RingBuffer {
         self.last_peak = 0.0;
     }
 
-    /// Push interleaved f32 samples into the ring buffer, applying gain in-place.
-    pub fn push_samples(&mut self, samples: &[f32], gain: f32) {
+    /// Push interleaved f32 samples into the ring buffer, optionally mixing secondary samples in-place.
+    pub fn push_samples_mixed(&mut self, primary: &[f32], primary_gain: f32, secondary: &[f32]) {
         let ch = self.channels as usize;
-        if ch == 0 || self.capacity_frames == 0 || samples.is_empty() {
+        if ch == 0 || self.capacity_frames == 0 || primary.is_empty() {
             return;
         }
 
-        let frames = samples.len() / ch;
+        let frames = primary.len() / ch;
         if frames == 0 {
             return;
         }
@@ -82,7 +82,8 @@ impl RingBuffer {
             let write_offset = self.write_frame * ch;
             let src_offset = frame_idx * ch;
             for c in 0..ch {
-                let s = (samples[src_offset + c] * gain).clamp(-1.0, 1.0);
+                let sec = secondary.get(src_offset + c).copied().unwrap_or(0.0);
+                let s = (primary[src_offset + c] * primary_gain + sec).clamp(-1.0, 1.0);
                 self.data[write_offset + c] = s;
                 let abs = s.abs();
                 sum_sq += s * s;
@@ -101,6 +102,11 @@ impl RingBuffer {
         // Smooth metering slightly to avoid jitter
         self.last_rms = self.last_rms * 0.35 + rms * 0.65;
         self.last_peak = peak.max(self.last_peak * 0.72);
+    }
+
+    /// Push interleaved f32 samples into the ring buffer, applying gain in-place.
+    pub fn push_samples(&mut self, samples: &[f32], gain: f32) {
+        self.push_samples_mixed(samples, gain, &[]);
     }
 
     pub fn sample_rate(&self) -> u32 {

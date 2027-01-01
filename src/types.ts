@@ -2,6 +2,7 @@ export type PageId =
   | "dashboard"
   | "soundboard"
   | "recordings"
+  | "overlay"
   | "devices"
   | "settings";
 
@@ -28,7 +29,11 @@ export interface AudioTelemetry {
   memory_mb: number;
   waveform: number[];
   device_name: string;
+  secondary_active: boolean;
+  hear_myself_active: boolean;
+  hear_myself_level: number;
   error: string | null;
+  hear_myself_error: string | null;
 }
 
 export interface SoundClip {
@@ -49,6 +54,19 @@ export interface SoundClip {
 
 export interface AppSettings {
   input_device: string | null;
+  secondary_input_device: string | null;
+  secondary_input_enabled: boolean;
+  secondary_gain: number;
+  hear_myself_enabled: boolean;
+  hear_myself_volume: number;
+  app_audio_enabled: boolean;
+  app_audio_device: string | null;
+  app_audio_gain: number;
+  noise_gate_enabled: boolean;
+  noise_gate_threshold_db: number;
+  noise_suppression_enabled: boolean;
+  noise_suppression_level: number;
+  apply_dsp_to_replay: boolean;
   output_device: string | null;
   monitor_device: string | null;
   monitor_enabled: boolean;
@@ -60,6 +78,7 @@ export interface AppSettings {
   hotkey_save: string;
   hotkey_play_last: string;
   hotkey_stop: string;
+  hotkey_noise_gate: string | null;
 }
 
 export interface BootstrapResponse {
@@ -74,4 +93,36 @@ export interface ToastMessage {
   id: string;
   type: "success" | "error" | "info";
   text: string;
+}
+
+export interface OverlayVideo {
+  id: string;
+  name: string;
+  filename: string;
+  file_path: string;
+  file_size: number;
+  volume: number;
+  max_duration_secs: number;
+  shortcut: string | null;
+  tiktok_trigger: string | null;
+  created_at: string;
+}
+
+export interface OverlaySettings {
+  port: number;
+  max_duration_secs: number;
+  position: string;
+  layout_mode: "horizontal" | "vertical";
+  width_pct: number;
+  muted_default: boolean;
+  tiktok_username: string;
+}
+
+export interface OverlayBootstrapResponse {
+  videos: OverlayVideo[];
+  settings: OverlaySettings;
+  overlay_url: string;
+  webhook_url: string;
+  running_port: number;
+  server_error: string | null;
 }

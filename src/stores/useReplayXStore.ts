@@ -12,6 +12,19 @@ import type {
 
 const DEFAULT_SETTINGS: AppSettings = {
   input_device: null,
+  secondary_input_device: "loopback:",
+  secondary_input_enabled: true,
+  secondary_gain: 1.0,
+  hear_myself_enabled: false,
+  hear_myself_volume: 0.7,
+  app_audio_enabled: false,
+  app_audio_device: null,
+  app_audio_gain: 1.0,
+  noise_gate_enabled: false,
+  noise_gate_threshold_db: -40,
+  noise_suppression_enabled: false,
+  noise_suppression_level: 0.65,
+  apply_dsp_to_replay: false,
   output_device: null,
   monitor_device: null,
   monitor_enabled: true,
@@ -19,10 +32,11 @@ const DEFAULT_SETTINGS: AppSettings = {
   sample_rate: 48000,
   buffer_duration_secs: 15,
   mic_gain: 1.0,
-  playback_volume: 1.0,
+  playback_volume: 0.25,
   hotkey_save: "F8",
   hotkey_play_last: "F9",
   hotkey_stop: "F10",
+  hotkey_noise_gate: null,
 };
 
 const DEFAULT_TELEMETRY: AudioTelemetry = {
@@ -36,7 +50,11 @@ const DEFAULT_TELEMETRY: AudioTelemetry = {
   memory_mb: 0,
   waveform: Array(72).fill(0),
   device_name: "",
+  secondary_active: false,
+  hear_myself_active: false,
+  hear_myself_level: 0,
   error: null,
+  hear_myself_error: null,
 };
 
 interface ReplayXState {
@@ -54,6 +72,7 @@ interface ReplayXState {
   setActivePage: (page: PageId) => void;
   setTelemetry: (t: AudioTelemetry) => void;
   setPlayingIds: (ids: string[]) => void;
+  setSettings: (s: AppSettings) => void;
   upsertClip: (clip: SoundClip) => void;
   pushToast: (type: ToastMessage["type"], text: string) => void;
   dismissToast: (id: string) => void;
@@ -76,6 +95,7 @@ interface ReplayXState {
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   reconnectAudio: () => Promise<void>;
   openRecordingsFolder: () => Promise<void>;
+  openWindowsAppVolume: () => Promise<void>;
 }
 
 export const useReplayXStore = create<ReplayXState>((set, get) => ({
@@ -93,6 +113,7 @@ export const useReplayXStore = create<ReplayXState>((set, get) => ({
   setActivePage: (page) => set({ activePage: page }),
   setTelemetry: (telemetry) => set({ telemetry }),
   setPlayingIds: (playingIds) => set({ playingIds }),
+  setSettings: (settings) => set({ settings }),
 
   upsertClip: (clip) =>
     set((state) => {
@@ -312,6 +333,14 @@ export const useReplayXStore = create<ReplayXState>((set, get) => ({
   openRecordingsFolder: async () => {
     try {
       await invoke("open_recordings_folder");
+    } catch (err) {
+      get().pushToast("error", String(err));
+    }
+  },
+
+  openWindowsAppVolume: async () => {
+    try {
+      await invoke("open_windows_app_volume");
     } catch (err) {
       get().pushToast("error", String(err));
     }

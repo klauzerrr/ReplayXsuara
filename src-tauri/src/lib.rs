@@ -1,24 +1,29 @@
 pub mod audio;
 pub mod hotkeys;
+pub mod overlay;
 pub mod soundboard;
 
 use audio::capture::{
     list_input_devices, list_output_devices, AudioDeviceInfo, AudioTelemetry, CaptureEngine,
+    DspAtomics,
 };
 use audio::export::{export_wav, probe_audio_info};
 use audio::playback::PlaybackEngine;
 use chrono::Local;
+use overlay::{OverlayHub, OverlaySettings, OverlayVideo};
 use parking_lot::Mutex;
 use serde::Serialize;
 use soundboard::{AppSettings, DataStore, SoundClip};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 use uuid::Uuid;
 
 pub struct AppState {
     pub capture: CaptureEngine,
     pub playback: PlaybackEngine,
+    pub overlay: Arc<OverlayHub>,
     pub store: DataStore,
     pub clips: Mutex<Vec<SoundClip>>,
     pub settings: Mutex<AppSettings>,
@@ -72,7 +77,7 @@ pub fn save_last_15s_internal(app: &AppHandle) -> Result<SoundClip, String> {
         sample_rate: sr,
         channels: ch,
         file_size,
-        volume: 1.0,
+        volume: 0.5,
         looping: false,
         shortcut: None,
         source: "recording".into(),
@@ -143,10 +148,12 @@ fn list_audio_devices() -> DeviceListResponse {
 #[tauri::command]
 fn start_capture(state: State<'_, AppState>) -> Result<(), String> {
     let settings = state.settings.lock().clone();
-    state.capture.set_gain(settings.mic_gain);
-    state.capture.start(
-        settings.input_device,
-        settings.sample_rate,
+    state.capture.set_replay_gain(settings.secondary_gain);
+    state.capture.set_app_audio_gain(settings.app_audio_gain);
+    state.capture.start_replay(
+        settings.secondary_input_device,
+        settings.app_audio_enabled,
+        settings.app_audio_device,
         settings.buffer_duration_secs as usize,
     );
     Ok(())
@@ -154,7 +161,7 @@ fn start_capture(state: State<'_, AppState>) -> Result<(), String> {
 
 #[tauri::command]
 fn stop_capture(state: State<'_, AppState>) {
-    state.capture.stop();
+    state.capture.stop_replay();
 }
 
 #[tauri::command]
@@ -320,7 +327,7 @@ fn import_audio_file(
         sample_rate,
         channels,
         file_size,
-        volume: 1.0,
+        volume: 0.25,
         looping: false,
         shortcut: None,
         source: "import".into(),
@@ -352,6 +359,11 @@ fn update_settings(
         },
         buffer_duration_secs: new_settings.buffer_duration_secs.clamp(3, 60),
         mic_gain: new_settings.mic_gain.clamp(0.0, 3.0),
+        secondary_gain: new_settings.secondary_gain.clamp(0.0, 3.0),
+        app_audio_gain: new_settings.app_audio_gain.clamp(0.0, 3.0),
+        hear_myself_volume: new_settings.hear_myself_volume.clamp(0.0, 2.0),
+        noise_gate_threshold_db: new_settings.noise_gate_threshold_db.clamp(-70.0, -5.0),
+        noise_suppression_level: new_settings.noise_suppression_level.clamp(0.0, 1.0),
         playback_volume: new_settings.playback_volume.clamp(0.0, 2.0),
         ..new_settings
     };
@@ -359,12 +371,25 @@ fn update_settings(
     state.store.save_settings(&sanitized)?;
     *state.settings.lock() = sanitized.clone();
 
-    state.capture.set_gain(sanitized.mic_gain);
+    state.capture.set_mic_gain(sanitized.mic_gain);
+    state.capture.set_replay_gain(sanitized.secondary_gain);
+    state.capture.set_app_audio_gain(sanitized.app_audio_gain);
+    state
+        .capture
+        .set_hear_myself_volume(sanitized.hear_myself_volume);
+    state.capture.update_dsp(
+        sanitized.noise_gate_enabled,
+        sanitized.noise_gate_threshold_db,
+        sanitized.noise_suppression_enabled,
+        sanitized.noise_suppression_level,
+        sanitized.apply_dsp_to_replay,
+    );
     state.playback.set_master_volume(sanitized.playback_volume);
 
     let hotkeys_changed = prev.hotkey_save != sanitized.hotkey_save
         || prev.hotkey_play_last != sanitized.hotkey_play_last
-        || prev.hotkey_stop != sanitized.hotkey_stop;
+        || prev.hotkey_stop != sanitized.hotkey_stop
+        || prev.hotkey_noise_gate != sanitized.hotkey_noise_gate;
     if hotkeys_changed {
         let _ = hotkeys::refresh_hotkeys(&app);
     }
@@ -376,13 +401,28 @@ fn update_settings(
             .set_duration(sanitized.buffer_duration_secs as usize);
     }
 
-    let capture_restart = prev.input_device != sanitized.input_device
-        || prev.sample_rate != sanitized.sample_rate;
-    if capture_restart && state.capture.is_capturing() {
-        state.capture.start(
-            sanitized.input_device.clone(),
-            sanitized.sample_rate,
+    // Restart Replay Capture ONLY if its source changed while active
+    let replay_changed = prev.secondary_input_device != sanitized.secondary_input_device
+        || prev.app_audio_enabled != sanitized.app_audio_enabled
+        || prev.app_audio_device != sanitized.app_audio_device;
+    if replay_changed && state.capture.is_capturing() {
+        state.capture.start_replay(
+            sanitized.secondary_input_device.clone(),
+            sanitized.app_audio_enabled,
+            sanitized.app_audio_device.clone(),
             sanitized.buffer_duration_secs as usize,
+        );
+    }
+
+    // Always apply Hear Myself independently (works even when Replay Capture is stopped!)
+    let hm_changed = prev.hear_myself_enabled != sanitized.hear_myself_enabled
+        || prev.input_device != sanitized.input_device
+        || prev.monitor_device != sanitized.monitor_device;
+    if hm_changed {
+        state.capture.set_hear_myself(
+            sanitized.hear_myself_enabled,
+            sanitized.input_device.clone(),
+            sanitized.monitor_device.clone(),
         );
     }
 
@@ -391,13 +431,27 @@ fn update_settings(
 
 #[tauri::command]
 fn reconnect_audio(state: State<'_, AppState>) -> Result<(), String> {
+    let settings = state.settings.lock().clone();
+    state.capture.set_mic_gain(settings.mic_gain);
+    state.capture.set_replay_gain(settings.secondary_gain);
+    state.capture.set_app_audio_gain(settings.app_audio_gain);
+    state
+        .capture
+        .set_hear_myself_volume(settings.hear_myself_volume);
+
     if state.capture.is_capturing() {
-        let settings = state.settings.lock().clone();
-        state.capture.set_gain(settings.mic_gain);
-        state.capture.start(
-            settings.input_device,
-            settings.sample_rate,
+        state.capture.start_replay(
+            settings.secondary_input_device.clone(),
+            settings.app_audio_enabled,
+            settings.app_audio_device.clone(),
             settings.buffer_duration_secs as usize,
+        );
+    }
+    if settings.hear_myself_enabled {
+        state.capture.set_hear_myself(
+            true,
+            settings.input_device,
+            settings.monitor_device,
         );
     }
     Ok(())
@@ -410,6 +464,191 @@ fn open_recordings_folder(state: State<'_, AppState>) -> Result<(), String> {
         .map_err(|e| format!("Failed to open recordings folder: {e}"))
 }
 
+#[tauri::command]
+fn open_windows_app_volume() -> Result<(), String> {
+    open::that("ms-settings:apps-volume")
+        .map_err(|e| format!("Failed to open Windows App Volume settings: {e}"))
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OverlayBootstrapResponse {
+    pub videos: Vec<OverlayVideo>,
+    pub settings: OverlaySettings,
+    pub overlay_url: String,
+    pub webhook_url: String,
+    pub running_port: u16,
+    pub server_error: Option<String>,
+}
+
+#[tauri::command]
+fn get_overlay_bootstrap(state: State<'_, AppState>) -> OverlayBootstrapResponse {
+    let settings = state.overlay.settings.lock().clone();
+    let running_port = state.overlay.running_port.lock().unwrap_or(settings.port);
+    OverlayBootstrapResponse {
+        videos: state.overlay.videos.lock().clone(),
+        settings,
+        overlay_url: format!("http://127.0.0.1:{running_port}/overlay"),
+        webhook_url: format!("http://127.0.0.1:{running_port}/trigger"),
+        running_port,
+        server_error: state.overlay.server_error.lock().clone(),
+    }
+}
+
+#[tauri::command]
+fn import_overlay_video(
+    state: State<'_, AppState>,
+    source_path: String,
+) -> Result<OverlayVideo, String> {
+    let src = Path::new(&source_path);
+    if !src.exists() {
+        return Err("Selected video file does not exist.".into());
+    }
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    if !matches!(ext.as_str(), "mp4" | "webm" | "mov") {
+        return Err("Only MP4, WEBM, and MOV video files are supported.".into());
+    }
+
+    let stem = src
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Overlay Video")
+        .to_string();
+    let id = Uuid::new_v4().to_string();
+    let safe_filename = format!("overlay_{}.{}", &id[..8], ext);
+    let dest = state.overlay.store.videos_dir.join(&safe_filename);
+
+    fs::copy(src, &dest).map_err(|e| format!("Failed to copy video file: {e}"))?;
+    let file_size = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    let max_dur = state.overlay.settings.lock().max_duration_secs.clamp(1, 60);
+
+    let video = OverlayVideo {
+        id,
+        name: stem,
+        filename: safe_filename,
+        file_path: dest.to_string_lossy().to_string(),
+        file_size,
+        volume: 0.5,
+        max_duration_secs: max_dur,
+        shortcut: None,
+        tiktok_trigger: None,
+        created_at: Local::now().to_rfc3339(),
+    };
+
+    let mut videos = state.overlay.videos.lock();
+    videos.insert(0, video.clone());
+    state.overlay.store.save_videos(&videos)?;
+    Ok(video)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn update_overlay_video(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_id: String,
+    name: Option<String>,
+    volume: Option<f32>,
+    max_duration_secs: Option<u32>,
+    shortcut: Option<Option<String>>,
+    tiktok_trigger: Option<Option<String>>,
+) -> Result<OverlayVideo, String> {
+    let mut refresh_needed = false;
+    let updated = {
+        let mut videos = state.overlay.videos.lock();
+        let vid = videos
+            .iter_mut()
+            .find(|v| v.id == video_id)
+            .ok_or_else(|| "Overlay video not found.".to_string())?;
+
+        if let Some(n) = name {
+            let trimmed = n.trim();
+            if !trimmed.is_empty() {
+                vid.name = trimmed.to_string();
+            }
+        }
+        if let Some(v) = volume {
+            vid.volume = v.clamp(0.0, 1.0);
+        }
+        if let Some(d) = max_duration_secs {
+            vid.max_duration_secs = d.clamp(1, 60);
+        }
+        if let Some(sc) = shortcut {
+            vid.shortcut = sc.and_then(|s| {
+                let t = s.trim().to_string();
+                if t.is_empty() { None } else { Some(t) }
+            });
+            refresh_needed = true;
+        }
+        if let Some(tt) = tiktok_trigger {
+            vid.tiktok_trigger = tt.and_then(|s| {
+                let t = s.trim().to_string();
+                if t.is_empty() { None } else { Some(t) }
+            });
+        }
+        let cloned = vid.clone();
+        state.overlay.store.save_videos(&videos)?;
+        cloned
+    };
+
+    if refresh_needed {
+        let _ = hotkeys::refresh_hotkeys(&app);
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+fn delete_overlay_video(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    video_id: String,
+) -> Result<(), String> {
+    let removed = {
+        let mut videos = state.overlay.videos.lock();
+        let idx = videos
+            .iter()
+            .position(|v| v.id == video_id)
+            .ok_or_else(|| "Overlay video not found.".to_string())?;
+        let item = videos.remove(idx);
+        state.overlay.store.save_videos(&videos)?;
+        item
+    };
+    let path = PathBuf::from(&removed.file_path);
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    let _ = hotkeys::refresh_hotkeys(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn play_overlay_video(state: State<'_, AppState>, video_id: String) -> Result<OverlayVideo, String> {
+    state.overlay.play_video_by_id(&video_id, None)
+}
+
+#[tauri::command]
+fn stop_overlay_video(state: State<'_, AppState>) {
+    state.overlay.stop();
+}
+
+#[tauri::command]
+fn update_overlay_settings(
+    state: State<'_, AppState>,
+    new_settings: OverlaySettings,
+) -> Result<OverlaySettings, String> {
+    let sanitized = OverlaySettings {
+        max_duration_secs: new_settings.max_duration_secs.clamp(1, 60),
+        width_pct: new_settings.width_pct.clamp(20, 100),
+        ..new_settings
+    };
+    state.overlay.store.save_settings(&sanitized)?;
+    *state.overlay.settings.lock() = sanitized.clone();
+    Ok(sanitized)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -417,20 +656,44 @@ pub fn run() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
-            let store = DataStore::new(resolve_data_dir(&handle));
+            let data_dir = resolve_data_dir(&handle);
+            let store = DataStore::new(data_dir.clone());
             let settings = store.load_settings();
             let clips = store.load_clips();
+
+            let overlay = OverlayHub::new(data_dir);
+            overlay.start_server(handle.clone());
+
+            let dsp = Arc::new(DspAtomics::new(
+                settings.noise_gate_enabled,
+                settings.noise_gate_threshold_db,
+                settings.noise_suppression_enabled,
+                settings.noise_suppression_level,
+                settings.apply_dsp_to_replay,
+            ));
 
             let capture = CaptureEngine::new(
                 handle.clone(),
                 settings.mic_gain,
+                settings.secondary_gain,
+                settings.app_audio_gain,
+                settings.hear_myself_volume,
                 settings.buffer_duration_secs as usize,
+                dsp,
             );
+            if settings.hear_myself_enabled {
+                capture.set_hear_myself(
+                    true,
+                    settings.input_device.clone(),
+                    settings.monitor_device.clone(),
+                );
+            }
             let playback = PlaybackEngine::new(handle.clone());
 
             app.manage(AppState {
                 capture,
                 playback,
+                overlay,
                 store,
                 clips: Mutex::new(clips),
                 settings: Mutex::new(settings),
@@ -460,6 +723,14 @@ pub fn run() {
             update_settings,
             reconnect_audio,
             open_recordings_folder,
+            open_windows_app_volume,
+            get_overlay_bootstrap,
+            import_overlay_video,
+            update_overlay_video,
+            delete_overlay_video,
+            play_overlay_video,
+            stop_overlay_video,
+            update_overlay_settings,
         ])
         .run(tauri::generate_context!())
         .expect("error while running ReplayX");

@@ -3,6 +3,7 @@ import { ToastContainer } from "./components/Toast";
 import { useReplayXInit } from "./hooks/useReplayXInit";
 import { AudioDevices } from "./pages/AudioDevices";
 import { Dashboard } from "./pages/Dashboard";
+import { ObsOverlay } from "./pages/ObsOverlay";
 import { Recordings } from "./pages/Recordings";
 import { Settings } from "./pages/Settings";
 import { Soundboard } from "./pages/Soundboard";
@@ -17,6 +18,8 @@ function PageContent() {
       return <Soundboard />;
     case "recordings":
       return <Recordings />;
+    case "overlay":
+      return <ObsOverlay />;
     case "devices":
       return <AudioDevices />;
     case "settings":

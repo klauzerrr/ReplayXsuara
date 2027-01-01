@@ -1,5 +1,5 @@
 use crate::{play_clip_internal, save_last_15s_internal, AppState};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 fn parse_shortcut(s: &str) -> Option<Shortcut> {
@@ -18,6 +18,7 @@ pub fn refresh_hotkeys(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let settings = state.settings.lock().clone();
     let clips = state.clips.lock().clone();
+    let videos = state.overlay.videos.lock().clone();
 
     let mut errors: Vec<String> = Vec::new();
 
@@ -70,6 +71,35 @@ pub fn refresh_hotkeys(app: &AppHandle) -> Result<(), String> {
         }
     }
 
+    // 3b. Toggle Noise Gate
+    if let Some(ref sc_str) = settings.hotkey_noise_gate {
+        if let Some(sc) = parse_shortcut(sc_str) {
+            let handle = app.clone();
+            if let Err(e) = gs.on_shortcut(sc, move |_app, _sc, event| {
+                if event.state() == ShortcutState::Pressed {
+                    let st = handle.state::<AppState>();
+                    let updated = {
+                        let mut s = st.settings.lock();
+                        s.noise_gate_enabled = !s.noise_gate_enabled;
+                        let cloned = s.clone();
+                        let _ = st.store.save_settings(&cloned);
+                        cloned
+                    };
+                    st.capture.update_dsp(
+                        updated.noise_gate_enabled,
+                        updated.noise_gate_threshold_db,
+                        updated.noise_suppression_enabled,
+                        updated.noise_suppression_level,
+                        updated.apply_dsp_to_replay,
+                    );
+                    let _ = handle.emit("settings-updated", updated);
+                }
+            }) {
+                errors.push(format!("Noise Gate hotkey '{}': {e}", sc_str));
+            }
+        }
+    }
+
     // 4. Per-clip custom shortcuts
     for clip in clips {
         if let Some(ref sc_str) = clip.shortcut {
@@ -82,6 +112,23 @@ pub fn refresh_hotkeys(app: &AppHandle) -> Result<(), String> {
                     }
                 }) {
                     errors.push(format!("Clip '{}' hotkey '{}': {e}", clip.name, sc_str));
+                }
+            }
+        }
+    }
+
+    // 5. Per-video OBS Overlay custom shortcuts
+    for vid in videos {
+        if let Some(ref sc_str) = vid.shortcut {
+            if let Some(sc) = parse_shortcut(sc_str) {
+                let vid_id = vid.id.clone();
+                let handle = app.clone();
+                if let Err(e) = gs.on_shortcut(sc, move |_app, _sc, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        let _ = handle.state::<AppState>().overlay.play_video_by_id(&vid_id, None);
+                    }
+                }) {
+                    errors.push(format!("Overlay '{}' hotkey '{}': {e}", vid.name, sc_str));
                 }
             }
         }

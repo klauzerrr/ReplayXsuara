@@ -1,12 +1,13 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect } from "react";
 import { useReplayXStore } from "../stores/useReplayXStore";
-import type { AudioTelemetry, SoundClip } from "../types";
+import type { AppSettings, AudioTelemetry, SoundClip } from "../types";
 
 export function useReplayXInit() {
   const bootstrap = useReplayXStore((s) => s.bootstrap);
   const setTelemetry = useReplayXStore((s) => s.setTelemetry);
   const setPlayingIds = useReplayXStore((s) => s.setPlayingIds);
+  const setSettings = useReplayXStore((s) => s.setSettings);
   const upsertClip = useReplayXStore((s) => s.upsertClip);
   const pushToast = useReplayXStore((s) => s.pushToast);
 
@@ -16,6 +17,7 @@ export function useReplayXInit() {
     let unlistenTelemetry: (() => void) | undefined;
     let unlistenPlayback: (() => void) | undefined;
     let unlistenClipAdded: (() => void) | undefined;
+    let unlistenSettings: (() => void) | undefined;
 
     listen<AudioTelemetry>("audio-telemetry", (event) => {
       setTelemetry(event.payload);
@@ -41,10 +43,17 @@ export function useReplayXInit() {
       unlistenClipAdded = fn;
     });
 
+    listen<AppSettings>("settings-updated", (event) => {
+      setSettings(event.payload);
+    }).then((fn) => {
+      unlistenSettings = fn;
+    });
+
     return () => {
       unlistenTelemetry?.();
       unlistenPlayback?.();
       unlistenClipAdded?.();
+      unlistenSettings?.();
     };
-  }, [bootstrap, setTelemetry, setPlayingIds, upsertClip, pushToast]);
+  }, [bootstrap, setTelemetry, setPlayingIds, setSettings, upsertClip, pushToast]);
 }
